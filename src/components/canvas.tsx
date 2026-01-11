@@ -58,6 +58,45 @@ const Canvas: FC = () => {
 
   const { toast } = useToast();
 
+  const drawShape = useCallback((context: CanvasRenderingContext2D, type: Tool, start: Position, end: Position, lineWidth: number) => {
+    context.beginPath();
+    switch (type) {
+        case 'rectangle':
+            context.strokeRect(start.x, start.y, end.x - start.x, end.y - start.y);
+            break;
+        case 'filled-rectangle':
+            context.fillRect(start.x, start.y, end.x - start.x, end.y - start.y);
+            break;
+        case 'circle': {
+            const radius = Math.sqrt(Math.pow(end.x - start.x, 2) + Math.pow(end.y - start.y, 2));
+            context.arc(start.x, start.y, radius, 0, 2 * Math.PI);
+            context.stroke();
+            break;
+        }
+        case 'filled-circle': {
+            const radius = Math.sqrt(Math.pow(end.x - start.x, 2) + Math.pow(end.y - start.y, 2));
+            context.arc(start.x, start.y, radius, 0, 2 * Math.PI);
+            context.fill();
+            break;
+        }
+        case 'line':
+            context.moveTo(start.x, start.y);
+            context.lineTo(end.x, end.y);
+            context.stroke();
+            break;
+        case 'arrow':
+            const headlen = 10 + lineWidth / 2;
+            const angle = Math.atan2(end.y - start.y, end.x - start.x);
+            context.moveTo(start.x, start.y);
+            context.lineTo(end.x, end.y);
+            context.lineTo(end.x - headlen * Math.cos(angle - Math.PI / 6), end.y - headlen * Math.sin(angle - Math.PI / 6));
+            context.moveTo(end.x, end.y);
+            context.lineTo(end.x - headlen * Math.cos(angle + Math.PI / 6), end.y - headlen * Math.sin(angle + Math.PI / 6));
+            context.stroke();
+            break;
+    }
+  }, []);
+
   const redrawCanvas = useCallback((context: CanvasRenderingContext2D, elementsToDraw: Element[]) => {
     const canvas = context.canvas;
     context.clearRect(0, 0, canvas.width, canvas.height);
@@ -108,7 +147,7 @@ const Canvas: FC = () => {
       }
       context.restore();
     });
-  }, []);
+  }, [drawShape]);
 
   const saveState = useCallback(() => {
     setHistory(prev => {
@@ -156,7 +195,7 @@ const Canvas: FC = () => {
     return () => {
       if(canvas.parentElement) resizeObserver.unobserve(canvas.parentElement);
     }
-  }, [elements, redrawCanvas]);
+  }, [redrawCanvas, elements]);
 
   useEffect(() => {
     const context = contextRef.current;
@@ -243,44 +282,7 @@ const Canvas: FC = () => {
     setCurrentElement(newElement);
   };
 
-  const drawShape = (context: CanvasRenderingContext2D, type: Tool, start: Position, end: Position, lineWidth: number) => {
-    context.beginPath();
-    switch (type) {
-        case 'rectangle':
-            context.strokeRect(start.x, start.y, end.x - start.x, end.y - start.y);
-            break;
-        case 'filled-rectangle':
-            context.fillRect(start.x, start.y, end.x - start.x, end.y - start.y);
-            break;
-        case 'circle': {
-            const radius = Math.sqrt(Math.pow(end.x - start.x, 2) + Math.pow(end.y - start.y, 2));
-            context.arc(start.x, start.y, radius, 0, 2 * Math.PI);
-            context.stroke();
-            break;
-        }
-        case 'filled-circle': {
-            const radius = Math.sqrt(Math.pow(end.x - start.x, 2) + Math.pow(end.y - start.y, 2));
-            context.arc(start.x, start.y, radius, 0, 2 * Math.PI);
-            context.fill();
-            break;
-        }
-        case 'line':
-            context.moveTo(start.x, start.y);
-            context.lineTo(end.x, end.y);
-            context.stroke();
-            break;
-        case 'arrow':
-            const headlen = 10 + lineWidth / 2;
-            const angle = Math.atan2(end.y - start.y, end.x - start.x);
-            context.moveTo(start.x, start.y);
-            context.lineTo(end.x, end.y);
-            context.lineTo(end.x - headlen * Math.cos(angle - Math.PI / 6), end.y - headlen * Math.sin(angle - Math.PI / 6));
-            context.moveTo(end.x, end.y);
-            context.lineTo(end.x - headlen * Math.cos(angle + Math.PI / 6), end.y - headlen * Math.sin(angle + Math.PI / 6));
-            context.stroke();
-            break;
-    }
-  }
+  
 
   const draw = (e: React.MouseEvent | React.TouchEvent) => {
     e.preventDefault();
@@ -453,5 +455,3 @@ const Canvas: FC = () => {
 };
 
 export default Canvas;
-
-    
