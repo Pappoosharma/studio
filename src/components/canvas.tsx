@@ -55,6 +55,7 @@ const Canvas: FC = () => {
   const [history, setHistory] = useState<Element[][]>([]);
   const [historyIndex, setHistoryIndex] = useState(-1);
   const [selectedElement, setSelectedElement] = useState<Element | null>(null);
+  const [isClient, setIsClient] = useState(false);
 
   const { toast } = useToast();
 
@@ -97,8 +98,12 @@ const Canvas: FC = () => {
     }
   }, []);
 
-  const redrawCanvas = useCallback((context: CanvasRenderingContext2D, elementsToDraw: Element[]) => {
+  const redrawCanvas = useCallback(() => {
+    const context = contextRef.current;
+    if (!context) return;
     const canvas = context.canvas;
+    const elementsToDraw = currentElement ? [...elements, currentElement] : elements;
+
     context.clearRect(0, 0, canvas.width, canvas.height);
     context.fillStyle = "#FFFFFF";
     context.fillRect(0, 0, canvas.width, canvas.height);
@@ -147,7 +152,7 @@ const Canvas: FC = () => {
       }
       context.restore();
     });
-  }, [drawShape]);
+  }, [drawShape, elements, currentElement]);
 
   const saveState = useCallback(() => {
     setHistory(prev => {
@@ -158,6 +163,7 @@ const Canvas: FC = () => {
   }, [elements, historyIndex]);
 
   useEffect(() => {
+    setIsClient(true);
     const canvas = canvasRef.current;
     if (!canvas) return;
     const context = canvas.getContext("2d", { willReadFrequently: true });
@@ -172,7 +178,7 @@ const Canvas: FC = () => {
         canvas.width = rect.width * dpr;
         canvas.height = rect.height * dpr;
         context.scale(dpr, dpr);
-        redrawCanvas(context, elements);
+        redrawCanvas(); 
     };
 
     const loadFromLocalStorage = () => {
@@ -183,11 +189,14 @@ const Canvas: FC = () => {
             setHistory([parsedElements]);
             setHistoryIndex(0);
         }
-        setCanvasDimensions();
     }
-    loadFromLocalStorage();
 
-    const resizeObserver = new ResizeObserver(setCanvasDimensions);
+    loadFromLocalStorage();
+    setCanvasDimensions();
+
+    const resizeObserver = new ResizeObserver(() => {
+        setCanvasDimensions();
+    });
     if (canvas.parentElement) {
       resizeObserver.observe(canvas.parentElement);
     }
@@ -195,13 +204,10 @@ const Canvas: FC = () => {
     return () => {
       if(canvas.parentElement) resizeObserver.unobserve(canvas.parentElement);
     }
-  }, [redrawCanvas, elements]);
+  }, []); // Run only once on mount
 
   useEffect(() => {
-    const context = contextRef.current;
-    if(context) {
-        redrawCanvas(context, currentElement ? [...elements, currentElement] : elements);
-    }
+    redrawCanvas();
   }, [elements, currentElement, redrawCanvas]);
   
   const getMousePos = (e: MouseEvent | TouchEvent | React.MouseEvent | React.TouchEvent): Position => {
@@ -381,6 +387,10 @@ const Canvas: FC = () => {
     { name: "filled-circle", icon: Circle, label: "Filled Circle" },
     { name: "text", icon: Type, label: "Text" },
   ];
+
+  if (!isClient) {
+    return null;
+  }
 
   return (
     <TooltipProvider>
