@@ -35,8 +35,8 @@ type Element = {
   color: string;
   brushSize: number;
   globalAlpha: number;
-  xOffset?: number;
-  yOffset?: number;
+  offsetX: number;
+  offsetY: number;
 };
 
 const colors = ["#000000", "#ef4444", "#f97316", "#eab308", "#22c55e", "#3b82f6", "#8b5cf6", "#ec4899", "#ffffff", "#9ca3af"];
@@ -44,6 +44,7 @@ const colors = ["#000000", "#ef4444", "#f97316", "#eab308", "#22c55e", "#3b82f6"
 const Canvas: FC = () => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const contextRef = useRef<CanvasRenderingContext2D | null>(null);
+  
   const [elements, setElements] = useState<Element[]>([]);
   const [currentElement, setCurrentElement] = useState<Element | null>(null);
 
@@ -52,10 +53,13 @@ const Canvas: FC = () => {
   const [color, setColor] = useState("#000000");
   const [brushSize, setBrushSize] = useState(5);
   
-  const [history, setHistory] = useState<Element[][]>([]);
-  const [historyIndex, setHistoryIndex] = useState(-1);
+  const [history, setHistory] = useState<Element[][]>([[]]);
+  const [historyIndex, setHistoryIndex] = useState(0);
+
   const [selectedElement, setSelectedElement] = useState<Element | null>(null);
+  const [action, setAction] = useState<"none" | "drawing" | "moving" | "resizing">("none");
   const [isClient, setIsClient] = useState(false);
+  const [startPan, setStartPan] = useState({x: 0, y: 0});
 
   const { toast } = useToast();
 
@@ -109,19 +113,16 @@ const Canvas: FC = () => {
     context.fillRect(0, 0, canvas.width, canvas.height);
 
     elementsToDraw.forEach(element => {
+      context.save();
+      context.translate(element.offsetX, element.offsetY);
+
       context.strokeStyle = element.type === 'eraser' ? '#FFFFFF' : element.color;
       context.fillStyle = element.color;
       context.lineWidth = element.brushSize;
       context.globalAlpha = element.globalAlpha;
       context.lineCap = "round";
       context.lineJoin = "round";
-
-      const xOffset = element.xOffset || 0;
-      const yOffset = element.yOffset || 0;
       
-      context.save();
-      context.translate(xOffset, yOffset);
-
       switch (element.type) {
         case "pen":
         case "brush":
@@ -155,12 +156,11 @@ const Canvas: FC = () => {
   }, [drawShape, elements, currentElement]);
 
   const saveState = useCallback(() => {
-    setHistory(prev => {
-        const newHistory = prev.slice(0, historyIndex + 1);
-        return [...newHistory, elements];
-    });
-    setHistoryIndex(prev => prev + 1);
-  }, [elements, historyIndex]);
+    const newHistory = history.slice(0, historyIndex + 1);
+    newHistory.push(elements);
+    setHistory(newHistory);
+    setHistoryIndex(newHistory.length - 1);
+  }, [elements, history, historyIndex]);
 
   useEffect(() => {
     setIsClient(true);
@@ -186,8 +186,8 @@ const Canvas: FC = () => {
         if (savedDrawing) {
             const parsedElements = JSON.parse(savedDrawing);
             setElements(parsedElements);
-            setHistory([parsedElements]);
-            setHistoryIndex(0);
+            setHistory([[], parsedElements]);
+            setHistoryIndex(1);
         }
     }
 
@@ -204,7 +204,7 @@ const Canvas: FC = () => {
     return () => {
       if(canvas.parentElement) resizeObserver.unobserve(canvas.parentElement);
     }
-  }, []); // Run only once on mount
+  }, [redrawCanvas]);
 
   useEffect(() => {
     redrawCanvas();
@@ -221,12 +221,18 @@ const Canvas: FC = () => {
   };
 
   const getElementAtPosition = (pos: Position): Element | null => {
-    // This is a simplified check. For production, you'd need more complex collision detection.
     for (let i = elements.length - 1; i >= 0; i--) {
         const el = elements[i];
-        const xOffset = el.xOffset || 0;
-        const yOffset = el.yOffset || 0;
-        if(el.start && el.end) {
+        const xOffset = el.offsetX || 0;
+        const yOffset = el.offsetY || 0;
+
+        if (el.points) { // pen, brush, eraser
+            for(const p of el.points) {
+                if(Math.abs(p.x + xOffset - pos.x) < el.brushSize/2 && Math.abs(p.y + yOffset - pos.y) < el.brushSize/2) {
+                    return el;
+                }
+            }
+        } else if (el.start && el.end) { // shapes
             const minX = Math.min(el.start.x, el.end.x) + xOffset;
             const maxX = Math.max(el.start.x, el.end.x) + xOffset;
             const minY = Math.min(el.start.y, el.end.y) + yOffset;
@@ -234,12 +240,18 @@ const Canvas: FC = () => {
             if(pos.x >= minX && pos.x <= maxX && pos.y >= minY && pos.y <= maxY) {
                 return el;
             }
-        } else if (el.points) {
-            // Simplified check for line paths
-            for(const p of el.points) {
-                if(Math.abs(p.x + xOffset - pos.x) < el.brushSize && Math.abs(p.y + yOffset - pos.y) < el.brushSize) {
-                    return el;
-                }
+        } else if (el.start && el.text) { // text
+            const ctx = contextRef.current;
+            if(!ctx) continue;
+            ctx.font = el.font || '16px sans-serif';
+            const textWidth = ctx.measureText(el.text).width;
+            const textHeight = parseInt(el.font || '16', 10);
+            const minX = el.start.x + xOffset;
+            const maxX = minX + textWidth;
+            const minY = el.start.y - textHeight + yOffset;
+            const maxY = el.start.y + yOffset;
+            if(pos.x >= minX && pos.x <= maxX && pos.y >= minY && pos.y <= maxY) {
+                return el;
             }
         }
     }
@@ -249,93 +261,79 @@ const Canvas: FC = () => {
   const startDrawing = (e: React.MouseEvent | React.TouchEvent) => {
     e.preventDefault();
     const pos = getMousePos(e);
-    setIsDrawing(true);
 
     if (tool === 'move') {
         const el = getElementAtPosition(pos);
         if (el) {
+            setAction("moving");
             setSelectedElement(el);
-            const xOffset = el.xOffset || 0;
-            const yOffset = el.yOffset || 0;
-            el.xOffset = pos.x - (el.start?.x || 0) + xOffset;
-            el.yOffset = pos.y - (el.start?.y || 0) + yOffset;
+            setStartPan({ x: pos.x - el.offsetX, y: pos.y - el.offsetY });
         }
-        return;
-    }
-    
-    const newElement: Element = {
-      id: Date.now(),
-      type: tool,
-      color,
-      brushSize: tool === 'brush' ? brushSize * 2 : brushSize,
-      globalAlpha: tool === 'brush' ? 0.3 : 1,
-      start: pos,
-      points: tool === "pen" || tool === "brush" || tool === "eraser" ? [pos] : undefined,
-    };
+    } else {
+        setAction("drawing");
+        const newElement: Element = {
+          id: Date.now(),
+          type: tool,
+          color,
+          brushSize: tool === 'brush' ? brushSize * 2 : brushSize,
+          globalAlpha: tool === 'brush' ? 0.3 : 1,
+          start: pos,
+          end: pos,
+          points: tool === "pen" || tool === "brush" || tool === "eraser" ? [pos] : undefined,
+          offsetX: 0,
+          offsetY: 0,
+        };
 
-    if (tool === 'text') {
-      const text = prompt("Enter text:");
-      if (text) {
-        newElement.text = text;
-        newElement.font = `${brushSize * 4}px ${getComputedStyle(document.body).fontFamily.split(',')[0]}`;
-        setElements(prev => [...prev, newElement]);
-        saveState();
-      }
-      setIsDrawing(false);
-      return;
-    }
+        if (tool === 'text') {
+          const text = prompt("Enter text:");
+          if (text) {
+            newElement.text = text;
+            newElement.font = `${brushSize * 4}px ${getComputedStyle(document.body).fontFamily.split(',')[0]}`;
+            setElements(prev => [...prev, newElement]);
+            setAction("none");
+            saveState();
+          } else {
+            setAction("none");
+          }
+          return;
+        }
 
-    setCurrentElement(newElement);
+        setCurrentElement(newElement);
+    }
   };
-
-  
 
   const draw = (e: React.MouseEvent | React.TouchEvent) => {
     e.preventDefault();
-    if (!isDrawing) return;
     const pos = getMousePos(e);
-
-    if (tool === 'move') {
-        if(selectedElement && selectedElement.start) {
-            const newX = pos.x - (selectedElement.xOffset || 0);
-            const newY = pos.y - (selectedElement.yOffset || 0);
-            const dx = newX - selectedElement.start.x;
-            const dy = newY - selectedElement.start.y;
-            
-            const updatedElement = {...selectedElement};
-            if(updatedElement.start) updatedElement.start = {x: updatedElement.start.x + dx, y: updatedElement.start.y + dy};
-            if(updatedElement.end) updatedElement.end = {x: updatedElement.end.x + dx, y: updatedElement.end.y + dy};
-            if(updatedElement.points) updatedElement.points = updatedElement.points.map(p => ({x: p.x + dx, y: p.y + dy}));
-
-            setElements(prev => prev.map(el => el.id === updatedElement.id ? updatedElement : el));
-        }
-        return;
-    }
-
-    if (!currentElement) return;
-
-    if (currentElement.type === 'pen' || currentElement.type === 'brush' || currentElement.type === 'eraser') {
-      setCurrentElement({ ...currentElement, points: [...(currentElement.points || []), pos] });
-    } else {
-      setCurrentElement({ ...currentElement, end: pos });
+    
+    if (action === "moving" && selectedElement) {
+        const newOffsetX = pos.x - startPan.x;
+        const newOffsetY = pos.y - startPan.y;
+        const updatedElement = { ...selectedElement, offsetX: newOffsetX, offsetY: newOffsetY };
+        const newElements = elements.map(el => el.id === selectedElement.id ? updatedElement : el);
+        setElements(newElements);
+    } else if (action === "drawing" && currentElement) {
+      if (currentElement.type === 'pen' || currentElement.type === 'brush' || currentElement.type === 'eraser') {
+        setCurrentElement({ ...currentElement, points: [...(currentElement.points || []), pos] });
+      } else {
+        setCurrentElement({ ...currentElement, end: pos });
+      }
     }
   };
 
   const stopDrawing = () => {
-    if (!isDrawing) return;
-    setIsDrawing(false);
-
-    if (tool === 'move') {
-        if(selectedElement) saveState();
-        setSelectedElement(null);
-        return;
-    }
-
-    if(currentElement) {
+    if(action === "drawing" && currentElement) {
         setElements(prev => [...prev, currentElement]);
         saveState();
     }
+    
+    if(action === 'moving' && selectedElement) {
+      saveState();
+    }
+
+    setAction("none");
     setCurrentElement(null);
+    setSelectedElement(null);
   };
   
   const handleUndo = useCallback(() => {
@@ -372,9 +370,10 @@ const Canvas: FC = () => {
     setElements([]);
     setHistory([[]]);
     setHistoryIndex(0);
+    localStorage.removeItem('canvascraft_drawing_elements');
   };
 
-  const toolData: { name: Tool; icon: React.ElementType; label: string }[] = [
+  const toolData: { name: Tool; icon: React.ElementType; label: string, filledIcon?: boolean }[] = [
     { name: "move", icon: Move, label: "Move" },
     { name: "pen", icon: Pencil, label: "Pen" },
     { name: "brush", icon: Brush, label: "Brush" },
@@ -382,9 +381,9 @@ const Canvas: FC = () => {
     { name: "line", icon: Slash, label: "Line" },
     { name: "arrow", icon: ArrowRight, label: "Arrow" },
     { name: "rectangle", icon: RectangleHorizontal, label: "Rectangle" },
-    { name: "filled-rectangle", icon: Square, label: "Filled Rectangle" },
+    { name: "filled-rectangle", icon: Square, label: "Filled Rectangle", filledIcon: true },
     { name: "circle", icon: Circle, label: "Circle" },
-    { name: "filled-circle", icon: Circle, label: "Filled Circle" },
+    { name: "filled-circle", icon: Circle, label: "Filled Circle", filledIcon: true },
     { name: "text", icon: Type, label: "Text" },
   ];
 
@@ -398,17 +397,18 @@ const Canvas: FC = () => {
         <header className="flex items-center justify-between p-2 border-b z-10 bg-card shadow-sm flex-wrap gap-2">
           <h1 className="text-xl font-bold font-headline pl-2 hidden sm:block">CanvasCraft</h1>
           <div className="flex items-center gap-1 mx-auto sm:mx-0 flex-wrap justify-center">
-            {toolData.map(({ name, icon: Icon, label }) => (
+            {toolData.map(({ name, icon: Icon, label, filledIcon }) => (
               <Tooltip key={name} delayDuration={100}>
                 <TooltipTrigger asChild>
                   <Button 
                     variant={tool === name ? "secondary" : "ghost"} 
                     size="icon" 
                     onClick={() => setTool(name)}
-                    className={name === 'filled-circle' ? 'relative' : ''}
+                    className="relative"
                   >
                     <Icon className="h-5 w-5" />
-                    {name === 'filled-circle' && <div className="absolute h-3 w-3 bg-current rounded-full"></div>}
+                    {name === 'filled-circle' && <div className="absolute h-3 w-3 bg-current rounded-full" style={{ left: '50%', top: '50%', transform: 'translate(-50%, -50%)' }}></div>}
+                    {name === 'filled-rectangle' && <div className="absolute h-3 w-3 bg-current" style={{ left: '50%', top: '50%', transform: 'translate(-50%, -50%)' }}></div>}
                   </Button>
                 </TooltipTrigger>
                 <TooltipContent><p>{label}</p></TooltipContent>
@@ -451,7 +451,7 @@ const Canvas: FC = () => {
               <Card className="w-full h-full overflow-hidden shadow-lg border-2 border-primary/20">
                 <canvas
                   ref={canvasRef}
-                  className="w-full h-full bg-white touch-none"
+                  className="w-full h-full bg-white touch-none cursor-crosshair"
                   onMouseDown={startDrawing} onMouseMove={draw} onMouseUp={stopDrawing} onMouseLeave={stopDrawing}
                   onTouchStart={startDrawing} onTouchMove={draw} onTouchEnd={stopDrawing}
                 />
